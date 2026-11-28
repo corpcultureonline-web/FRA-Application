@@ -14,12 +14,15 @@
  * Usage: node scripts/backfill-identity.ts [--apply]   (dry run without --apply)
  */
 import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import mysql, { type Connection, type ResultSetHeader, type RowDataPacket } from "mysql2/promise";
 import { contactHashes, isForward, type State, type StatusFlags } from "../src/lib/events/identity-rules.ts";
 
 const apply = process.argv.includes("--apply");
-process.loadEnvFile?.(".env.local");
-if (!process.env.DATABASE_URL) process.loadEnvFile?.(".env");
+// DATABASE_URL may come from the command line (on the server there is no env file).
+for (const file of [".env.local", ".env"]) {
+  if (!process.env.DATABASE_URL && existsSync(file)) process.loadEnvFile(file);
+}
 if (!process.env.DATABASE_URL) {
   console.error("DATABASE_URL is not set.");
   process.exit(1);
@@ -34,6 +37,13 @@ type Contact = {
 };
 
 const db: Connection = await mysql.createConnection({ uri: process.env.DATABASE_URL });
+const [migrated] = await db.query<RowDataPacket[]>("SHOW COLUMNS FROM event_log LIKE 'person_id'");
+if (!migrated.length) {
+  console.error("Migration 018 has not been run on this database (event_log has no person_id column).");
+  console.error("Run database/migrations/018_identity_attribution.sql first, then run this again.");
+  await db.end();
+  process.exit(1);
+}
 const contacts = new Map<string, Contact>();
 
 function contactFor(email: string, phone: string, at: Date) {
